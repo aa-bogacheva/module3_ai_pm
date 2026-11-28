@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Секреты
+.env
+.env.*
+!.env.example
+
+# Локальная база и runtime-данные
+*.db
+*.sqlite
+*.sqlite3
+app/data/runtime/
+data/runtime/
+
+# Журналы
+logs/
+*.log
+
+# Служебное
+.DS_Store

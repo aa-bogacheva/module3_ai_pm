@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Клевер Маркет — диспетчер возвратов</title>
+<style>
+  :root {
+    --bg: #f5f5f7; --panel: #ffffff; --fill: #f5f5f7; --ink: #1d1d1f; --mut: #6e6e73;
+    --acc: #2f6f4f; --acc-soft: #e8f2ec;
+    --approve: #1c7ed6; --deny: #c92a2a; --info: #9a6700; --manual: #862e9c; --dup: #5c940d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+         background: var(--bg); color: var(--ink); }
+  header { width: 100%; background: var(--panel); padding: 12px 20px; display: flex;
+           align-items: center; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: -.01em; }
+  .seg { display: inline-flex; background: var(--fill); border-radius: 9px; padding: 2px; }
+  .seg button { background: transparent; color: var(--ink); border: 0; border-radius: 7px;
+                padding: 6px 14px; cursor: pointer; font-size: 13px; }
+  .seg button.on { background: var(--panel); color: var(--acc); font-weight: 600;
+                   box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .meta { display: none; }
+  .btn { background: var(--acc); color: #fff; border: 0; border-radius: 9px; padding: 8px 16px;
+         cursor: pointer; font-size: 13px; font-weight: 500; }
+  .btn.sec { background: var(--acc-soft); color: var(--acc); }
+  .btn.warn { background: var(--deny); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 20px; }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .panel { background: var(--panel); border-radius: 16px; padding: 16px 18px; min-width: 0; }
+  .panel h2 { font-size: 13px; margin: 0 0 10px; color: var(--mut); font-weight: 500; }
+  table.q { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.q th { text-align: left; color: var(--mut); font-weight: 500; padding: 4px 8px 8px; }
+  table.q td { padding: 8px; border-bottom: 1px solid #eeeef2; vertical-align: top; }
+  table.q tr:last-child td { border-bottom: 0; }
+  tr.sel td { background: var(--acc-soft); }
+  tr.rowc { cursor: pointer; }
+  .chip { display: inline-block; border-radius: 12px; padding: 8px 12px; font-size: 11.5px;
+          font-weight: 600; color: #fff; }
+  .chip.st-OPEN{background:#495057}.chip.st-ANALYZED{background:#1939d4}
+  .chip.st-WAIT_CLIENT{background:var(--info)}.chip.st-CLOSED_APPROVED{background:var(--approve)}
+  .chip.st-CLOSED_DENIED{background:var(--deny)}.chip.st-CLOSED_DUPLICATE{background:var(--dup)}
+  .chip.r-RECOMMEND_APPROVE{background:var(--approve)}.chip.r-RECOMMEND_DENY{background:var(--deny)}
+  .chip.r-NEED_MORE_INFORMATION{background:var(--info)}.chip.r-MANUAL_REVIEW{background:var(--manual)}
+  .chip.r-DUPLICATE_OR_PROCESSED{background:var(--dup)}.chip.plain{background:#868e96}
+  .chip.o-RECOMMEND_APPROVE{background:transparent;border:1px solid var(--approve);color:var(--approve)}
+  .chip.o-RECOMMEND_DENY{background:transparent;border:1px solid var(--deny);color:var(--deny)}
+  .chip.o-NEED_MORE_INFORMATION{background:transparent;border:1px solid var(--info);color:var(--info)}
+  .chip.o-MANUAL_REVIEW{background:transparent;border:1px solid var(--manual);color:var(--manual)}
+  .chip.o-DUPLICATE_OR_PROCESSED{background:transparent;border:1px solid var(--dup);color:var(--dup)}
+  .icon-btn { background: var(--fill); color: var(--mut); border: 0; border-radius: 12px;
+              width: 34px; height: 34px; cursor: pointer; font-size: 14px; flex: none; }
+  .icon-btn:hover { color: var(--deny); }
+  .detail h2 { margin-top: 4px; }
+  .kv { display: grid; grid-template-columns: 200px 1fr; gap: 4px 12px; font-size: 13px; margin: 8px 0; }
+  .kv b { color: var(--mut); font-weight: 500; }
+  .msg { background: var(--fill); border-radius: 12px; padding: 10px 12px; margin: 8px 0;
+         white-space: pre-wrap; }
+  .msg.manager_note { background: #f3eefa; }
+  .msg.outcome { background: var(--acc-soft); }
+  .msg .tag { font-size: 11px; color: var(--mut); display: block; margin-bottom: 2px; }
+  .box { background: var(--fill); border-radius: 12px; padding: 12px; margin: 8px 0; }
+  .warnbox { background: #fdf3d7; border-radius: 12px; padding: 10px 12px; margin: 8px 0; font-size: 13px; }
+  .stopbox { background: #f3eafa; border-radius: 12px; padding: 10px 12px; margin: 8px 0; font-size: 13px; }
+  textarea, select, input[type=text] { width: 100%; background: var(--fill); border: 0;
+        border-radius: 10px; padding: 9px 11px; font: inherit; resize: vertical; outline: none; }
+  textarea:focus, select:focus, input[type=text]:focus { box-shadow: 0 0 0 2px var(--acc-soft); }
+  .gate { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  .route-lbl { font-weight: 700; font-size: 15px; margin: 2px 0 6px; }
+  .muted { color: var(--mut); }
+  .ok-flash { color: var(--acc); font-weight: 600; }
+  .sec-title { margin: 16px 0 6px; font-size: 13px; color: var(--mut); font-weight: 500; }
+  .facts td.state-provided { color: var(--acc); font-weight: 600; }
+  .facts td.state-missing { color: var(--deny); font-weight: 600; }
+  blockquote.quote { margin: 4px 0 0; padding: 6px 10px; border-radius: 8px; background: #fff;
+                     color: var(--mut); font-size: 12px; white-space: pre-wrap; }
+  .journal-entry { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px;
+                   border-bottom: 1px solid #eeeef2; padding: 4px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Клевер Маркет · диспетчер возвратов</h1>
+  <div class="seg" id="contourSeg">
+    <button data-c="manager" class="on">Контур: менеджер</button>
+    <button data-c="client">Контур: клиент</button>
+  </div>
+  <span style="flex:1"></span>
+  <button class="btn sec" id="btnReset" title="Стереть runtime-данные и заново импортировать стартовые данные">Сброс данных</button>
+</header>
+
+<div class="wrap">
+  <div class="col">
+    <div class="panel">
+      <h2>Очередь обращений</h2>
+      <table class="q" id="queueTable">
+        <thead><tr><th>Дело</th><th>Товар</th><th>Статус и маршрут</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Журнал</h2>
+      <div id="journalBox"></div>
+    </div>
+  </div>
+
+  <div class="panel detail" id="detail"><p class="muted">Выберите дело в очереди.</p></div>
+</div>
+
+<script>
+"use strict";
+let contour = "manager";
+let currentCase = null;
+let casesCache = [];
+
+const ROUTE_RU = {
+  RECOMMEND_APPROVE: "Рекомендовать возврат",
+  RECOMMEND_DENY: "Рекомендовать отказ",
+  NEED_MORE_INFORMATION: "Запросить уточнение",
+  MANUAL_REVIEW: "Передать менеджеру",
+  DUPLICATE_OR_PROCESSED: "Повторное обращение",
+};
+const STATUS_RU = {
+  OPEN: "Открыто", ANALYZED: "Ждёт решения менеджера", WAIT_CLIENT: "Ждём ответ клиента",
+  CLOSED_APPROVED: "Возврат подтверждён", CLOSED_DENIED: "Отказано",
+  CLOSED_DUPLICATE: "Закрыто как повторное",
+};
+const ROLE_RU = {
+  client_letter: "Письмо клиента", question_sent: "Отправлено клиенту",
+  client_reply: "Ответ клиента", outcome: "Итоговое сообщение", manager_note: "Заметка менеджера",
+};
+const NBSP = "\u00A0";
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+function chip(cls, text) { return `<span class="chip ${cls}">${esc(text)}</span>`; }
+
+function routeChip(route) {
+  return route ? chip("o-" + route, ROUTE_RU[route] || route) : chip("plain", "—");
+}
+
+async function loadQueue() {
+  const j = await api(`/api/cases?contour=${contour}`);
+  casesCache = j.cases;
+  const tb = document.querySelector("#queueTable tbody");
+  tb.innerHTML = j.cases.map(c => `
+    <tr class="rowc ${currentCase === c.case_id ? "sel" : ""}" data-id="${c.case_id}">
+      <td><b>${esc(c.case_id)}</b><br><span class="muted">${esc(c.sender_name)}</span></td>
+      <td>${esc(c.item || "")}<br><span class="muted">${esc(c.order_number)}</span></td>
+      <td>${chip("st-" + c.status, STATUS_RU[c.status] || c.status)}
+          ${contour === "manager" && c.route && c.status === "ANALYZED"
+            ? `<div style="margin-top:6px">${routeChip(c.route)}</div>` : ""}</td>
+    </tr>`).join("");
+  tb.querySelectorAll("tr").forEach(tr =>
+    tr.onclick = () => { currentCase = tr.dataset.id; loadQueue(); loadDetail(); });
+}
+
+async function loadJournal() {
+  if (contour !== "manager") { document.getElementById("journalBox").innerHTML =
+    "<p class='muted'>Клиентскому контуру журнал недоступен.</p>"; return; }
+  const j = await api("/api/journal?limit=12");
+  document.getElementById("journalBox").innerHTML = j.entries.map(e => {
+    const d = JSON.parse(e.details);
+    return `<div class="journal-entry">${esc(e.ts)} · ${esc(e.event)} ${esc(e.case_id || "")}<br>` +
+      `<span class="muted">${esc(JSON.stringify(d)).slice(0, 220)}</span></div>`;
+  }).join("") || "<p class='muted'>Пока пусто.</p>";
+}
+
+function factsTable(factSheet) {
+  if (!factSheet || !factSheet.length) return "<p class='muted'>Лист фактов пуст.</p>";
+  return `<table class="q facts"><thead><tr><th>Факт</th><th>Значение</th><th>Источник</th><th>Статус</th></tr></thead><tbody>` +
+    factSheet.map(f => {
+      const quote = f.quote ? `<blockquote class="quote">${esc(f.quote)}</blockquote>` : "";
+      return `<tr><td><code>${esc(f.field)}</code></td>
+        <td>${esc(f.value) || "—"}${quote}</td>
+        <td>${esc(f.source)}</td>
+        <td class="state-${esc(f.state)}">${f.state === "provided" ? "Установлен" : f.state === "missing" ? "Нет" : "Противоречив"}</td></tr>`;
+    }).join("") + "</tbody></table>";
+}
+
+function renderCard(card) {
+  if (!card) return "<p class='muted'>Дело ещё не проанализировано.</p>";
+  const v = card.validation, m = card.model, i = card.intake;
+  const clamps = v.clamps.length
+    ? `<div class="stopbox"><b>Сервер скорректировал маршрут:</b><br>` +
+      v.clamps.map(cl => `• ${esc(cl.rule)}: ${esc(cl.reason)}`).join("<br>") + `</div>`
+    : "";
+  const stop = m.decision.stop_reason
+    ? `<div class="stopbox"><b>Почему агент остановился:</b> ${esc(m.decision.stop_reason)}</div>` : "";
+  const lint = v.draft_lint_warnings.length
+    ? `<div class="warnbox">⚠ Черновик содержит формулировки-обещания — менеджер, проверьте текст перед отправкой.</div>` : "";
+  const questions = (m.questions_for_client || []).length
+    ? `<p><b>Вопросы клиенту (только недостающее):</b></p><ol>` +
+      m.questions_for_client.map(q => `<li><code>${esc(q.field)}</code> — ${esc(q.question)}</li>`).join("") + "</ol>"
+    : "";
+  const rules = (m.decision.rules_applied || []).length
+    ? `<table class="q"><thead><tr><th>Правило</th><th>Что дало</th></tr></thead><tbody>` +
+      m.decision.rules_applied.map(r => `<tr><td><b>${esc(r.id)}</b></td><td>${esc(r.outcome)}</td></tr>`).join("") +
+      "</tbody></table>"
+    : "<p class='muted'>Правила не применялись.</p>";
+  const checks = v.checks;
+  return `
+    <div class="kv">
+      <b>Заказ</b><span>${esc(i.order_number)} · ${esc(i.item)} · ${esc(i.category)} · ${fmtRub(i.price_rub)}</span>
+      <b>Доставка и дедлайн P-1</b><span>${esc(i.delivered_at)} → ${esc(checks.deadline.deadline)}
+        ${checks.deadline.in_time ? chip("r-RECOMMEND_APPROVE", "срок соблюден") : chip("r-RECOMMEND_DENY", "срок истёк")}</span>
+      <b>История по заказу</b><span>${i.history_refs.length ? i.history_refs.map(esc).join(", ") : "нет записей"}</span>
+      <b>Использованные правила</b><span>${i.policy_refs.map(esc).join(", ") || "—"}</span>
+      <b>Маршрут модели и итог</b><span>${routeChip(v.route_proposed)} → <b>${routeChip(v.route_validated)}</b></span>
+    </div>
+    ${stop}${clamps}
+    <p><b>Обоснование маршрута:</b> ${esc(m.decision.route_reason) || "—"}</p>
+    ${rules}
+    <div class="sec-title">Лист фактов</div>
+    ${factsTable(m.fact_sheet)}
+    ${questions}
+    ${lint}
+    <p class="muted">Прогон: ${v.fallback ? "fallback — модель недоступна" : "модель"},
+       ${v.latency_ms}${NBSP}мс, причина: <code>${esc(m.reason_code)}</code></p>`;
+}
+
+function renderGate(detail) {
+  const st = detail.status;
+  const route = detail.card ? detail.card.validation.route_validated : null;
+  if (st === "OPEN") {
+    return `<div class="gate"><button class="btn" onclick="analyze()">Проанализировать обращение</button>
+      <span class="muted">Агент прочитает письмо, заказ, историю и правила</span></div>`;
+  }
+  if (st === "ANALYZED") {
+    const draft = detail.card.model.outputs.draft_client;
+    let buttons = "";
+    if (route === "NEED_MORE_INFORMATION") {
+      buttons = `<button class="btn" onclick="decide('confirm')">Отправить вопросы клиенту</button>`;
+    } else if (route === "MANUAL_REVIEW") {
+      buttons = `<button class="btn" onclick="decide('override','RECOMMEND_APPROVE')">Одобрить возврат — решение менеджера</button>
+                 <button class="btn warn" onclick="decide('override','RECOMMEND_DENY')">Отказать — решение менеджера</button>
+                 <button class="btn sec" onclick="decide('override','NEED_MORE_INFORMATION')">Запросить уточнение у клиента</button>`;
+    } else if (route === "RECOMMEND_APPROVE") {
+      buttons = `<button class="btn" onclick="decide('confirm')">Подтвердить возврат и создать разрешение</button>
+                 <button class="btn warn" onclick="decide('override','RECOMMEND_DENY')">Изменить: отказать</button>`;
+    } else {
+      buttons = `<button class="btn warn" onclick="decide('confirm')">Подтвердить: ${esc(ROUTE_RU[route])}</button>
+                 <button class="btn sec" onclick="decide('override','RECOMMEND_APPROVE')">Изменить: одобрить</button>`;
+    }
+    return `
+      <div class="sec-title">Human gate — решение менеджера</div>
+      ${buttons}
+      <div style="margin-top:8px">
+        <textarea id="gateDraft" placeholder="Клиентский черновик — можно отредактировать перед отправкой">${esc(draft)}</textarea>
+        <input type="text" id="gateNote" placeholder="Примечание менеджера — сохранится в деле и журнале" style="margin-top:6px">
+      </div>`;
+  }
+  if (st === "WAIT_CLIENT") {
+    return `<div class="warnbox">Клиенту отправлены вопросы. Ожидаем ответ в клиентском контуре.</div>`;
+  }
+  const d = detail.decision;
+  return `<div class="box ok-flash">Решение принято: ${chip("st-" + st, STATUS_RU[st] || st)}
+    ${detail.authorization ? " · разрешение <b>" + esc(detail.authorization.ra_reference) + "</b>" :
+      (d && d.action === "override" ? " · без учебного разрешения — решение менеджера" : "")}
+    ${d && d.note ? "<br>Примечание: " + esc(d.note) : ""}</div>`;
+}
+
+function renderClient(detail) {
+  const st = detail.status;
+  let replyBox = "";
+  if (st === "WAIT_CLIENT") {
+    replyBox = `<div class="sec-title">Ответ в поддержку</div>
+      <textarea id="replyText" placeholder="Напишите ответ на вопросы менеджера"></textarea>
+      <div class="gate"><button class="btn" onclick="reply()">Отправить ответ</button></div>`;
+  }
+  const authLine = detail.authorization
+    ? `<div class="box ok-flash">Возврат подтверждён. Разрешение: ${esc(detail.authorization.ra_reference)}</div>` : "";
+  return `
+    <div class="kv"><b>Статус</b><span>${chip("st-" + st, STATUS_RU[st] || st)}</span>
+    <b>Товар</b><span>${esc(detail.order ? detail.order.main_item : "")}</span>
+    <b>Заказ</b><span>${esc(detail.order_number)}</span></div>
+    ${authLine}
+    <div class="sec-title">Переписка</div>
+    ${(detail.messages || []).map(msgHtml).join("") || "<p class='muted'>Сообщений пока нет.</p>"}
+    ${replyBox}`;
+}
+
+function msgHtml(m) {
+  return `<div class="msg ${esc(m.role)}"><span class="tag">${esc(ROLE_RU[m.role] || m.role)}</span>${esc(m.body)}</div>`;
+}
+
+async function loadDetail() {
+  if (!currentCase) return;
+  const d = document.getElementById("detail");
+  try {
+    const detail = await api(`/api/cases/${currentCase}?contour=${contour}`);
+    let html = `
+      <h2>${esc(detail.case_id)} — ${esc(detail.subject)}</h2>
+      <div class="kv"><b>Клиент</b><span>${esc(detail.sender_name)} · ${esc(detail.opened_at)}</span>
+      <b>Статус</b><span>${chip("st-" + detail.status, detail.status_label)}</span></div>
+      <div class="msg client_letter"><span class="tag">Письмо клиента</span>${esc(detail.letter)}</div>`;
+    if (contour === "client") {
+      html += renderClient(detail);
+    } else {
+      html += `
+        <div class="sec-title">Карточка решения агента</div>
+        ${renderCard(detail.card)}
+        <div class="sec-title">Заметки менеджеру от агента</div>
+        <div class="box">${esc(detail.card ? detail.card.model.outputs.notes_manager : "—")}</div>
+        ${detail.history.length ? `<p class="muted">История по заказу: ${detail.history.map(h =>
+          `${esc(h.record_id)} (${esc(h.status)}, ${esc(h.reason_code)}${h.authorization_reference ? ", " + esc(h.authorization_reference) : ""})`).join("; ")}</p>` : ""}
+        ${renderGate(detail)}
+        <div class="sec-title">Диалог по делу</div>
+        ${(detail.messages || []).map(msgHtml).join("") || "<p class='muted'>Сообщений пока нет.</p>"}
+        <div id="noteGate"><div class="gate"><button class="btn sec" onclick="showNoteEditor()">Добавить заметку менеджера</button></div></div>`;
+    }
+    d.innerHTML = html;
+  } catch (e) { d.innerHTML = `<p class="warnbox">Ошибка: ${esc(e.message)}</p>`; }
+}
+
+async function analyze() {
+  try {
+    await api(`/api/cases/${currentCase}/analyze`, { method: "POST" });
+    await loadQueue(); await loadJournal(); await loadDetail();
+  } catch (e) { alert("Не удалось проанализировать: " + e.message); }
+}
+
+async function decide(action, chosenRoute) {
+  const payload = { action, chosen_route: chosenRoute || null,
+    draft_override: (document.getElementById("gateDraft") || {}).value || "",
+    note: (document.getElementById("gateNote") || {}).value || "" };
+  try {
+    await api(`/api/cases/${currentCase}/decision`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    await loadQueue(); await loadJournal(); await loadDetail();
+  } catch (e) { alert("Не удалось сохранить решение: " + e.message); }
+}
+
+async function reply() {
+  const text = (document.getElementById("replyText") || {}).value || "";
+  try {
+    await api(`/api/cases/${currentCase}/reply`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    await loadQueue(); await loadDetail();
+  } catch (e) { alert("Не удалось отправить ответ: " + e.message); }
+}
+
+function showNoteEditor() {
+  document.getElementById("noteGate").innerHTML = `
+    <textarea id="noteText" placeholder="Текст заметки — видна только менеджеру"></textarea>
+    <div class="gate" style="margin-top:6px">
+      <button class="btn" onclick="saveNote()">Сохранить заметку</button>
+      <button class="icon-btn" title="Удалить заметку" onclick="removeNoteEditor()">✕</button>
+    </div>`;
+  document.getElementById("noteText").focus();
+}
+
+function removeNoteEditor() {
+  document.getElementById("noteGate").innerHTML =
+    `<div class="gate"><button class="btn sec" onclick="showNoteEditor()">Добавить заметку менеджера</button></div>`;
+}
+
+async function saveNote() {
+  const el = document.getElementById("noteText");
+  const text = (el && el.value || "").trim();
+  if (!text) { removeNoteEditor(); return; }
+  try {
+    await api(`/api/cases/${currentCase}/note`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    await loadDetail(); await loadJournal();
+  } catch (e) { alert("Не удалось сохранить заметку: " + e.message); }
+}
+
+document.getElementById("contourSeg").querySelectorAll("button").forEach(b => {
+  b.onclick = () => {
+    contour = b.dataset.c;
+    document.getElementById("contourSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+    loadQueue(); loadJournal(); loadDetail();
+  };
+});
+
+document.getElementById("btnReset").onclick = async () => {
+  if (!confirm(`Стереть все runtime-данные и заново импортировать стартовые 16${NBSP}обращений?`)) return;
+  await api("/api/reset", { method: "POST" });
+  currentCase = null;
+  document.getElementById("detail").innerHTML = "<p class='muted'>Выберите дело в очереди.</p>";
+  await loadQueue(); loadJournal();
+};
+
+const fmtRub = v => (v ?? 0).toLocaleString("ru-RU") + NBSP + "₽";
+
+(async function init() {
+  const params = new URLSearchParams(location.search);
+  const pc = params.get("contour");
+  if (pc === "client" || pc === "manager") {
+    contour = pc;
+    document.getElementById("contourSeg").querySelectorAll("button")
+      .forEach(x => x.classList.toggle("on", x.dataset.c === contour));
+  }
+  currentCase = params.get("case") || null;
+  await loadQueue(); await loadJournal();
+  if (currentCase) await loadDetail();
+})();
+</script>
+</body>
+</html>
