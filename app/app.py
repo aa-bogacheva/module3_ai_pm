@@ -72,10 +72,9 @@ def _latest_card(c, case_id: str) -> dict | None:
     return json.loads(row["card_json"]) if row else None
 
 
-def case_brief(c, row) -> dict:
+def case_brief(c, row, contour: str = "manager") -> dict:
     info = _order_info(c, row["order_number"])
-    card = _latest_card(c, row["case_id"])
-    return {
+    brief = {
         "case_id": row["case_id"],
         "status": row["status"],
         "opened_at": row["opened_at"],
@@ -83,8 +82,12 @@ def case_brief(c, row) -> dict:
         "subject": row["subject"],
         "order_number": row["order_number"],
         "item": info["main_item"] if info else None,
-        "route": card["validation"]["route_validated"] if card else None,
     }
+    # Маршрут — только менеджерскому контуру: фильтрация на сервере (фидбек п. 2).
+    if contour == "manager":
+        card = _latest_card(c, row["case_id"])
+        brief["route"] = card["validation"]["route_validated"] if card else None
+    return brief
 
 
 def case_detail(c, row, contour: str) -> dict:
@@ -156,9 +159,11 @@ def api_meta():
 @app.get("/api/cases")
 def api_cases():
     contour = request.args.get("contour", "manager")
+    if contour not in ("client", "manager"):
+        contour = "manager"
     with conn() as c:
         rows = db.list_cases(c)
-        return jsonify({"cases": [case_brief(c, r) for r in rows]})
+        return jsonify({"cases": [case_brief(c, r, contour) for r in rows]})
 
 
 @app.get("/api/cases/<case_id>")
@@ -204,6 +209,9 @@ def api_reply(case_id: str):
             (db.utcnow(), case_id),
         )
         c.commit()
+        db.journal_add(c, "state_changed", case_id, {
+            "из": "WAIT_CLIENT", "в": "OPEN", "причина": "получен ответ клиента, дело готово к повторному анализу",
+        })
         db.journal_add(c, "client_reply", case_id, {"длина_ответа": len(text)})
         journal.log_file("client_reply", {"case_id": case_id, "chars": len(text)})
     return jsonify({"ok": True})
@@ -238,6 +246,14 @@ def api_decision(case_id: str):
         return jsonify({"error": "action должен быть confirm или override"}), 400
     if action == "override" and chosen_route not in guards.ROUTES:
         return jsonify({"error": "при override укажите chosen_route из допустимых"}), 400
+    # MANUAL_REVIEW — не итоговое решение, а передача дела менеджеру:
+    # выбрать его результатом override нельзя (фидбек п. 4).
+    if action == "override" and chosen_route == "MANUAL_REVIEW":
+        return jsonify({
+            "error": "MANUAL_REVIEW не является итоговым решением; при override выберите "
+                     "RECOMMEND_APPROVE, RECOMMEND_DENY, DUPLICATE_OR_PROCESSED "
+                     "или NEED_MORE_INFORMATION (запросить уточнение)"
+        }), 400
 
     with conn() as c:
         row = db.get_case(c, case_id)
@@ -255,13 +271,26 @@ def api_decision(case_id: str):
         requested_route = route_validated if action == "confirm" else chosen_route
         if requested_route == "NEED_MORE_INFORMATION":
             questions = model_card.get("questions_for_client") or []
+            # Фидбек п. 5: уточнение не должно уходить без вопросов.
+            if not questions and "?" not in draft:
+                return jsonify({
+                    "error": "Нечего уточнять: в карточке нет вопросов, и в черновике "
+                             "их тоже нет. Выберите итоговое решение (approve/deny/duplicate) "
+                             "или впишите вопрос в черновик перед отправкой."
+                }), 400
             q_lines = "\n".join(
                 f"{i + 1}. {q['question']}" for i, q in enumerate(questions)
             )
             message = draft if draft.strip() else "Добрый день!"
             if q_lines:
                 message += "\n\n" + q_lines
-            db.add_message(c, case_id, "question_sent", message, visibility="both")
+            # Сообщение, решение и статус — одной транзакцией, без промежуточных
+            # коммитов (фидбек п. 4).
+            c.execute(
+                "INSERT INTO messages (case_id, role, visibility, body, created_at)"
+                " VALUES (?,?,?,?,?)",
+                (case_id, "question_sent", "both", message, db.utcnow()),
+            )
             c.execute(
                 "UPDATE cases SET status = 'WAIT_CLIENT', updated_at = ? WHERE case_id = ?",
                 (db.utcnow(), case_id),
@@ -311,32 +340,40 @@ def api_decision(case_id: str):
                     "потому что маршрут агента не был подтверждённым RECOMMEND_APPROVE"
                 )
 
-        # Клиенту уходит итоговое сообщение (черновик + результат решения).
+        # Итоговое сообщение, решение и статус пишем одной транзакцией:
+        # сначала вычисляем всё, что может упасть, потом записи, в конце commit.
         if final_route == "RECOMMEND_APPROVE":
             outcome = (
                 f"Возврат подтверждён менеджером. Учебное разрешение: {ra_ref}."
                 if ra_ref else
-                "Возврат одобрен решением менеджера (без учебного разрешения)."
+                # Одобрение по решению менеджера (override): учебное разрешение
+                # не создаётся — объясняем клиенту следующий шаг (фидбек п. 8).
+                "Возврат одобрен решением менеджера. Учебное разрешение по этому "
+                "обращению не оформляется автоматически: менеджер отдельно направит "
+                "вам его номер следующим сообщением."
             )
         elif final_route == "RECOMMEND_DENY":
             outcome = "Менеджер рассмотрел обращение: в возврате отказано."
-        elif final_route == "DUPLICATE_OR_PROCESSED":
+        else:  # DUPLICATE_OR_PROCESSED — третий и последний терминальный маршрут
             dup = card["validation"]["checks"].get("duplicate")
             outcome = (
                 f"Обращение закрыто как повторное: по этому основанию уже выдано разрешение. "
                 f"Действующая запись истории: {dup}." if dup else
                 "Обращение закрыто как повторное."
             )
-        else:
-            outcome = "Обращение передано менеджеру."
-        db.add_message(c, case_id, "outcome", draft.rstrip() + "\n\n" + outcome, visibility="both")
-
         new_status = {
             "RECOMMEND_APPROVE": "CLOSED_APPROVED",
             "RECOMMEND_DENY": "CLOSED_DENIED",
             "DUPLICATE_OR_PROCESSED": "CLOSED_DUPLICATE",
         }[final_route]
 
+        clean_draft = agent.strip_expectation_phrases(draft).rstrip()
+        outcome_body = (clean_draft + "\n\n" if clean_draft else "") + outcome
+        c.execute(
+            "INSERT INTO messages (case_id, role, visibility, body, created_at)"
+            " VALUES (?,?,?,?,?)",
+            (case_id, "outcome", "both", outcome_body, db.utcnow()),
+        )
         c.execute(
             "INSERT INTO decisions (case_id, action, chosen_route, note, draft_sent,"
             " ra_reference, created_at) VALUES (?,?,?,?,?,?,?)",

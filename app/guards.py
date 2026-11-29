@@ -240,10 +240,17 @@ def clamp_route(
             f"срок обращения истёк {dl.isoformat()} (доставка {delivered_at[:10]})",
         )
 
-    # 5. Категорийные условия отказа.
+    # 5. Категорийные условия отказа. MANUAL_REVIEW сохраняется только при
+    # серверных основаниях (C-4, P-6, противоречивые факты): если MANUAL
+    # предложила сама модель, категорийные правила применяются как обычно.
     deny_reason = category_deny(category, reason_code, flags)
     checks["category_deny"] = deny_reason
-    if deny_reason and route not in ("RECOMMEND_DENY", "DUPLICATE_OR_PROCESSED", "MANUAL_REVIEW"):
+    server_manual = hv or ext or any(f.get("state") == "contradictory" for f in fact_sheet)
+    checks["manual_grounded"] = bool(server_manual) if route == "MANUAL_REVIEW" else None
+    if deny_reason and not (
+        route in ("RECOMMEND_DENY", "DUPLICATE_OR_PROCESSED")
+        or (route == "MANUAL_REVIEW" and server_manual)
+    ):
         route = force("RECOMMEND_DENY", deny_reason.split(":")[0], deny_reason)
 
     # 6. Не хватает обязательных фактов (P-2).

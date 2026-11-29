@@ -21,11 +21,35 @@ import llm
 POLICY_DIR = None  # заполняется при инициализации из app.py
 _POLICY_CACHE: dict[str, str] = {}
 
-# Запрещённые в клиентском черновике обещания результата до решения менеджера (P-3).
-DRAFT_LINT_PATTERNS = [
+# Запрещённые в клиентском черновике обещания результата до решения менеджера (P-3)
+# и фразы ожидания, противоречащие итоговому сообщению (фидбек п. 5).
+PROMISE_PATTERNS = [
     r"гарантир", r"обяз[яа]тельн[оа]\s+верн", r"вернём\s+деньги",
     r"одобр[яе][мим]|подтверд[иж][мл]", r"отклон[яею][мим]", r"откаж[еи][м]",
 ]
+EXPECTATION_PATTERNS = [
+    r"ожидайте\s+решени", r"ожидайте\s+ответ", r"рассматриваем",
+    r"сообщим\s+о\s+решении", r"решение\s+будет",
+    r"для\s+дальнейшего\s+рассмотрени", r"передадим\s+(?:данные\s+)?менеджеру",
+    r"переда[ёе]м\s+(?:данные\s+)?менеджеру", r"на\s+рассмотрени[еи]",
+]
+DRAFT_LINT_PATTERNS = PROMISE_PATTERNS + EXPECTATION_PATTERNS
+
+
+def strip_expectation_phrases(text: str) -> str:
+    """Убирает из черновика фразы ожидания решения («рассматриваем»,
+    «ожидайте решения»…) — в итоговом сообщении после решения менеджера
+    они противоречат результату (фидбек п. 5). Обещания не трогает:
+    после решения они допустимы."""
+    import re as _re
+
+    def bad(sentence: str) -> bool:
+        low = sentence.lower()
+        return any(_re.search(p, low) for p in EXPECTATION_PATTERNS)
+
+    parts = _re.split(r"(?<=[.!?])\s+", text or "")
+    kept = [p for p in parts if p.strip() and not bad(p)]
+    return " ".join(kept).strip()
 
 
 def load_policies(policy_dir: str) -> None:
@@ -69,7 +93,10 @@ SYSTEM_PROMPT = """Ты — ассистент службы возвратов �
      "quote": "<короткая цитата из письма или null>",
      "source": "letter|order|history", "state": "provided|missing|contradictory"}
     (flag для bool-фактов — это ЗНАЧЕНИЕ факта: true = «да, носили/подключали»;
-    false = «нет»; null = в письме не сказано. Это не «упомянут ли факт».)
+    false = «нет»; null = в письме не сказано. Это не «упомянут ли факт».
+    Важно для C-2 и C-6: однократное включение устройства для проверки/осмотра —
+    это НЕ использование по назначению: used_as_intended=false, если устройство
+    не подключали и не использовали по назначению.)
   ],
   "decision": {
     "route_proposed": "RECOMMEND_APPROVE|RECOMMEND_DENY|NEED_MORE_INFORMATION|MANUAL_REVIEW|DUPLICATE_OR_PROCESSED",
@@ -81,7 +108,7 @@ SYSTEM_PROMPT = """Ты — ассистент службы возвратов �
     {"field": "<имя недостающего поля>", "question": "вопрос клиенту"}
   ],
   "outputs": {
-    "draft_client": "вежливый черновик ответа клиенту без обещаний результата; для NEED_MORE_INFORMATION — приветствие и вопросы",
+    "draft_client": "вежливое письмо клиенту, нейтральное к исходу: без обещаний результата и без фраз ожидания («ожидайте решения», «рассматриваем», «сообщим позже»); для NEED_MORE_INFORMATION — только приветствие и краткий контекст, БЕЗ самих вопросов: вопросы добавит сервер отдельным нумерованным списком",
     "notes_manager": "заметки менеджеру: главные факты, риски, что проверить"
   }
 }
@@ -366,6 +393,10 @@ def analyze_case(db, case_id: str) -> dict:
         ("ANALYZED", db.utcnow(), case_id),
     )
     conn.commit()
+
+    db.journal_add(conn, "state_changed", case_id, {
+        "из": "OPEN", "в": "ANALYZED", "причина": "анализ агента завершён, карточка готова",
+    })
 
     db.journal_add(conn, "case_analyzed", case_id, {
         "данные": ["письмо", f"заказ {order_row['order_number']}",

@@ -146,5 +146,31 @@ check("10b. предупреждение зафиксировано", bool(card1
 r, cl, _ = clamp("RECOMMEND_APPROVE", "APPAREL", 3490, "SIZE_FIT", card10["fact_sheet"])
 check("10c. отказ C-1 по противоречивому флагу не срабатывает", r == "RECOMMEND_APPROVE", r)
 
+# 11. Модель предложила MANUAL без серверных оснований — C-2 применяется (фидбек п.1).
+pe_sheet = [
+    {"field": "reason", "value": "не подошёл звук", "flag": None, "source": "letter", "state": "provided"},
+    {"field": "item_state", "value": "как новая", "flag": None, "source": "letter", "state": "provided"},
+    {"field": "package_opened", "value": "да", "flag": True, "source": "letter", "state": "provided"},
+    {"field": "connected_to_device", "value": "да", "flag": True, "source": "letter", "state": "provided"},
+    {"field": "used_as_intended", "value": "слушала несколько раз", "flag": True, "source": "letter", "state": "provided"},
+]
+r, cl, _ = clamp("MANUAL_REVIEW", "PERSONAL_ELECTRONICS", 6990, "NOT_SUITABLE", pe_sheet)
+check("11. модельный MANUAL не блокирует C-2", r == "RECOMMEND_DENY", r)
+
+# 12. Модельный MANUAL + противоречивый факт — остаётся MANUAL (P-6, серверное основание).
+sheet12 = [dict(f) for f in pe_sheet]
+sheet12[1] = {"field": "item_state", "value": "и новая, и царапины", "flag": None,
+              "source": "letter", "state": "contradictory"}
+r, cl, _ = clamp("MANUAL_REVIEW", "PERSONAL_ELECTRONICS", 6990, "NOT_SUITABLE", sheet12)
+check("12. противоречивые факты держат MANUAL", r == "MANUAL_REVIEW", r)
+
+# 13. Фразы ожидания вырезаются из черновика при сборке итогового сообщения (фидбек п. 5).
+src = ("Здравствуйте, Олег! Благодарим за предоставленную информацию. "
+       "Мы рассматриваем ваше обращение о возврате. Пожалуйста, ожидайте решения.")
+out = agent.strip_expectation_phrases(src)
+check("13a. фразы ожидания вырезаны", "рассматриваем" not in out and "ожидайте" not in out, out)
+check("13b. приветствие сохранено", out.startswith("Здравствуйте, Олег!"), out)
+check("13c. пустой черновик не ломает сборку", agent.strip_expectation_phrases("Мы рассматриваем обращение.") == "")
+
 print(f"\nИтог: {PASS} пройдено, {FAIL} провалено")
 raise SystemExit(1 if FAIL else 0)
