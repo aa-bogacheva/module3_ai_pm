@@ -35,7 +35,12 @@ def conn():
 
 
 def ensure_data() -> None:
-    """Инициализация схемы и автосев стартовых данных при пустой базе."""
+    """Инициализация схемы, автосев стартовых данных и загрузка политики.
+    Отсутствие документов политики — ошибка запуска (фидбек п. 9)."""
+    agent.load_policies(os.path.join(STARTER_DIR, "policy"))
+    journal.log_file("app_start", {
+        "policies": {n: len(t) for n, t in agent._POLICY_CACHE.items()},
+    })
     with conn() as c:
         db.init_schema(c)
         n = c.execute("SELECT COUNT(*) AS n FROM cases").fetchone()["n"]
@@ -141,6 +146,22 @@ def case_detail(c, row, contour: str) -> dict:
 # API
 # --------------------------------------------------------------------------
 
+def contour_of() -> str:
+    """Учебный контур из запроса; по умолчанию (параметр не передан) — менеджер."""
+    c = request.args.get("contour", "manager")
+    return c if c in ("client", "manager") else "manager"
+
+
+def require_manager():
+    """Права контура в изменяющих эндпоинтах (фидбек п. 10): клиентский контур
+    не может запускать анализ, принимать решения, писать заметки и сбрасывать
+    данные. Возврат 403 ДО любого изменения состояния."""
+    if contour_of() == "client":
+        return jsonify({
+            "error": "Действие доступно только менеджерскому контуру"
+        }), 403
+    return None
+
 @app.get("/")
 def index():
     return render_template("index.html")
@@ -180,6 +201,9 @@ def api_case(case_id: str):
 
 @app.post("/api/cases/<case_id>/analyze")
 def api_analyze(case_id: str):
+    denied = require_manager()
+    if denied:
+        return denied
     with conn() as c:
         row = db.get_case(c, case_id)
         if row is None:
@@ -220,6 +244,9 @@ def api_reply(case_id: str):
 @app.post("/api/cases/<case_id>/note")
 def api_note(case_id: str):
     """Менеджерская заметка до принятия решения."""
+    denied = require_manager()
+    if denied:
+        return denied
     body = request.get_json(silent=True) or {}
     text = (body.get("text") or "").strip()
     if not text:
@@ -236,6 +263,9 @@ def api_note(case_id: str):
 @app.post("/api/cases/<case_id>/decision")
 def api_decision(case_id: str):
     """Human gate: единственная точка, где закрываются дела и создаются разрешения."""
+    denied = require_manager()
+    if denied:
+        return denied
     body = request.get_json(silent=True) or {}
     action = body.get("action")
     chosen_route = body.get("chosen_route")
@@ -401,6 +431,9 @@ def api_decision(case_id: str):
 
 @app.post("/api/reset")
 def api_reset():
+    denied = require_manager()
+    if denied:
+        return denied
     with conn() as c:
         stats = db.import_starter(c, STARTER_DIR)
         db.journal_add(c, "import_reset", None, {"источник": "сброс через API", **stats})

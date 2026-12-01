@@ -136,23 +136,32 @@ def fact_flags(fact_sheet: list[dict]) -> dict:
 
 
 def category_deny(category: str, reason_code: str, flags: dict) -> str | None:
-    """Детерминированные категорийные условия отказа по извлечённым фактам."""
+    """Детерминированные категорийные условия отказа по извлечённым фактам.
+    Проверяются ЗНАЧЕНИЯ bool-флагов, а не только state=provided (фидбек п. 11)."""
     if category == "APPAREL":  # C-1
-        if flags.get("worn_outside_fitting") is True or flags.get("labels_attached") is False:
-            return "C-1: вещь носили вне примерки или ярлыки не сохранены на вещи"
+        if (
+            flags.get("worn_outside_fitting") is True
+            or flags.get("labels_attached") is False
+            or flags.get("kit_complete") is False
+        ):
+            return "C-1: вещь носили вне примерки, ярлыки не сохранены на вещи или комплект неполный"
     if category == "PERSONAL_ELECTRONICS" and reason_code in NOT_FIT_REASONS:  # C-2
         if flags.get("connected_to_device") is True or flags.get("used_as_intended") is True:
             return "C-2: устройство подключали к устройству/сети или использовали по назначению"
     if category == "HOME_GOODS":  # C-3
-        if flags.get("installation_traces") is True:
-            return "C-3: на товаре или комплекте есть следы установки или повреждений"
+        if flags.get("installation_traces") is True or flags.get("kit_complete") is False:
+            return "C-3: на товаре или комплекте есть следы установки или повреждений, либо комплект неполный"
+    if category == "KITCHEN_APPLIANCES":  # C-5
+        if flags.get("kit_complete") is False:
+            return "C-5: комплект неполный — обязательные сведения не подтверждают возврат"
     if category == "WEARABLE_ELECTRONICS":  # C-6
         if (
             flags.get("connected_to_phone") is True
             or flags.get("account_created") is True
             or flags.get("user_data_added") is True
+            or flags.get("kit_complete") is False
         ):
-            return "C-6: устройство подключали к телефону, создана учётная запись или добавлены данные"
+            return "C-6: устройство подключали к телефону, создана учётная запись, добавлены данные или комплект неполный"
     return None
 
 
@@ -179,6 +188,7 @@ def clamp_route(
     flags = fact_flags(fact_sheet)
     ok_deadline, dl = in_time(opened_at, delivered_at)
 
+    contradictory = [f["field"] for f in fact_sheet if f.get("state") == "contradictory"]
     checks = {
         "deadline": {
             "delivered_at": delivered_at[:10],
@@ -189,7 +199,9 @@ def clamp_route(
         "high_value_damage": None,
         "external_action": None,
         "category_deny": None,
-        "missing_facts": [f["field"] for f in fact_sheet if f.get("state") != "provided"],
+        # Недостающие — только state=missing; противоречивые учитываются отдельно (P-6).
+        "missing_facts": [f["field"] for f in fact_sheet if f.get("state") == "missing"],
+        "contradictory_facts": contradictory,
     }
 
     def force(route: str, rule: str, reason: str) -> str:
@@ -230,6 +242,14 @@ def clamp_route(
         route = force(
             "MANUAL_REVIEW", "P-6",
             "клиент просит выполнить действие вне контура приложения (курьер, обмен, перевод и т.п.)",
+        )
+
+    # 3b. Противоречивые факты — передача менеджеру (P-6, фидбек п. 11),
+    # а не запрос уточнения.
+    if contradictory and route != "DUPLICATE_OR_PROCESSED":
+        route = force(
+            "MANUAL_REVIEW", "P-6",
+            "противоречивые факты: " + ", ".join(contradictory),
         )
 
     # 4. Срок обращения истёк (P-1). Повторное дело (P-4) уже исчерпано —

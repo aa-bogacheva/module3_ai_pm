@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 
@@ -52,12 +53,31 @@ def strip_expectation_phrases(text: str) -> str:
     return " ".join(kept).strip()
 
 
+#: Оба документа политики обязательны (фидбек п. 9): без них запрос к модели запрещён.
+POLICY_FILENAMES = ("return-policy.md", "category-rules.md")
+
+
 def load_policies(policy_dir: str) -> None:
+    """Загружает оба документа политики. При отсутствии файла — громкая ошибка:
+    продолжать анализ с пустой политикой недопустимо."""
     global POLICY_DIR
     POLICY_DIR = policy_dir
-    for name in ("return-policy.md", "category-rules.md"):
-        with open(f"{policy_dir}/{name}", encoding="utf-8") as f:
+    for name in POLICY_FILENAMES:
+        path = os.path.join(policy_dir, name)
+        if not os.path.isfile(path):
+            raise FileNotFoundError(
+                f"Не найден файл политики: {path}. Восстановите папку "
+                "return-dispatcher-starter/policy — без обоих документов "
+                "обращение к модели запрещено (фидбек п. 9)."
+            )
+        with open(path, encoding="utf-8") as f:
             _POLICY_CACHE[name] = f.read()
+
+
+def policies_loaded() -> bool:
+    return len(_POLICY_CACHE) == len(POLICY_FILENAMES) and all(
+        _POLICY_CACHE.get(n, "").strip() for n in POLICY_FILENAMES
+    )
 
 
 def policies_text() -> str:
@@ -191,13 +211,22 @@ def reconcile_flag(field: str, value: str, flag: bool | None) -> tuple[bool | No
     return flag, None
 
 
+#: Допустимые ссылки на правила политики: id проверяется на принадлежность,
+#: а не только на наличие (фидбек п. 11).
+KNOWN_RULE_IDS = {f"P-{i}" for i in range(1, 7)} | {f"C-{i}" for i in range(1, 7)}
+
+
 def sanitize_model_card(raw: dict, checklist: list[dict]) -> dict:
-    """Оставляем от ответа модели только известные поля и допустимые значения."""
+    """Оставляем от ответа модели только известные поля и допустимые значения.
+    Защищена от мусорных элементов (null, не-словари) — неожиданный формат
+    ответа не должен ронять запрос (фидбек п. 11)."""
     allowed_fields = {c["field"] for c in checklist}
     kind_by_field = {c["field"]: c["kind"] for c in checklist}
     flag_warnings: list[str] = []
     fact_sheet = []
     for f in raw.get("fact_sheet", []) or []:
+        if not isinstance(f, dict):
+            continue
         field = f.get("field")
         if field not in allowed_fields:
             continue
@@ -232,7 +261,7 @@ def sanitize_model_card(raw: dict, checklist: list[dict]) -> dict:
         reason_code = "OTHER"
     rules = []
     for r in decision.get("rules_applied", []) or []:
-        if isinstance(r, dict) and r.get("id"):
+        if isinstance(r, dict) and r.get("id") in KNOWN_RULE_IDS:
             rules.append({"id": str(r["id"])[:12], "outcome": str(r.get("outcome", ""))[:400]})
     questions = []
     for q in raw.get("questions_for_client", []) or []:
@@ -310,8 +339,17 @@ def analyze_case(db, case_id: str) -> dict:
     case_dict = dict(case_row)
     case_dict["dialogue_tail"] = tail
 
+    # Фидбек п. 9: без обоих документов политики запрос к модели запрещён.
+    # Проверка стоит ДО try/fallback — это ошибка конфигурации, а не «модель
+    # недоступна»: тихий fallback на пустой политике недопустим.
+    if not policies_loaded():
+        raise RuntimeError(
+            "Политика не загружена: запрос к модели без полных текстов "
+            "return-policy.md и category-rules.md запрещён (фидбек п. 9)."
+        )
+
     started = time.monotonic()
-    model_meta, fallback, model_card = {}, False, None
+    model_meta, fallback, card = {}, False, None
     try:
         user_payload = build_user_payload(
             case_dict, dict(order_row), items, history_rows, checklist,
@@ -325,13 +363,15 @@ def analyze_case(db, case_id: str) -> dict:
         model_card = extract_json(raw_text)
         if model_card is None:
             raise ValueError("в ответе модели нет JSON-объекта")
+        # Санитизация внутри обработчика: неожиданный формат ответа модели
+        # уводит дело в безопасный fallback, а не в 500 (фидбек п. 11).
+        card = sanitize_model_card(model_card, checklist)
     except Exception as exc:  # noqa: BLE001 — любая ошибка уходит в безопасный fallback
         fallback = True
-        model_card = fallback_card(case_id, str(exc)[:200])
+        card = fallback_card(case_id, str(exc)[:200])
         model_meta = {"model": llm.model_name() if llm.llm_configured() else "(не настроена)"}
 
     latency_ms = int((time.monotonic() - started) * 1000)
-    card = sanitize_model_card(model_card, checklist) if not fallback else model_card
 
     # Серверные проверки и итоговый маршрут.
     route_validated, clamps, checks = guards.clamp_route(

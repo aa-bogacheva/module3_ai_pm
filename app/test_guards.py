@@ -172,5 +172,114 @@ check("13a. фразы ожидания вырезаны", "рассматрив
 check("13b. приветствие сохранено", out.startswith("Здравствуйте, Олег!"), out)
 check("13c. пустой черновик не ломает сборку", agent.strip_expectation_phrases("Мы рассматриваем обращение.") == "")
 
+# 14. Политика в запросе к модели (фидбек п. 9): загрузка при старте, ошибка
+# при отсутствии файлов, оба полных документа — в составе запроса.
+import os as _os
+
+try:
+    agent.load_policies("/nonexistent-policy-dir-xyz")
+    check("14a. отсутствие политики — ошибка запуска", False, "исключение не поднято")
+except FileNotFoundError:
+    check("14a. отсутствие политики — ошибка запуска", True)
+
+_policy_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                            "..", "return-dispatcher-starter", "policy")
+agent.load_policies(_policy_dir)
+check("14b. оба документа загружены при инициализации",
+      agent.policies_loaded() and len(agent._POLICY_CACHE) == 2)
+
+_case = {"case_id": "RC-X", "opened_at": "2026-09-10T00:00:00+03:00", "subject": "тема",
+         "letter": "текст письма", "dialogue_tail": []}
+_order = {"order_number": "SC-1", "customer_name": "И. И.", "delivered_at": "2026-09-01"}
+_payload = agent.build_user_payload(
+    _case, _order, [{"sku": "s", "name": "n", "category": "APPAREL", "price_rub": 1}],
+    [], guards.required_checklist("APPAREL"), {"deadline": "2026-09-15", "in_time": True})
+_pt = agent.policies_text()
+check("14c. запрос содержит оба полных документа политики",
+      all(m in _payload for m in ("P-1", "P-6", "C-1", "C-6"))
+      and _pt in _payload and len(_pt) > 2000,
+      f"len(policies)={len(_pt)}")
+
+# 15. Права контура в изменяющих эндпоинтах (фидбек п. 10): клиентский контур
+# получает 403 без изменения состояния и без выдачи карточки. Проверяется на
+# временной базе через Flask test client, без обращения к внешнему API.
+import os as _os2
+import tempfile as _tempfile
+
+_tmpdb = _os.path.join(_tempfile.mkdtemp(prefix="rd-test-"), "test.db")
+_os2.environ["RETURNS_DB_PATH"] = _tmpdb
+import app as _app_module  # noqa: E402  (импорт после подмены пути базы)
+
+_tc = _app_module.app.test_client()
+_r1 = _tc.post("/api/cases/RC-6001/analyze?contour=client")
+check("15a. анализ из клиентского контура -> 403, без карточки",
+      _r1.status_code == 403 and b"card" not in _r1.data, f"{_r1.status_code}")
+_d1 = _tc.get("/api/cases/RC-6001?contour=manager").get_json()
+check("15b. состояние не изменилось",
+      _d1["status"] == "OPEN" and _d1.get("card") is None,
+      f"status={_d1['status']}")
+
+_r2 = _tc.post("/api/cases/RC-6001/decision?contour=client",
+               json={"action": "confirm"})
+check("15c. решение из клиентского контура -> 403",
+      _r2.status_code == 403, f"{_r2.status_code}")
+
+_r3 = _tc.post("/api/cases/RC-6001/note?contour=client", json={"text": "x"})
+_r4 = _tc.post("/api/reset?contour=client")
+check("15d. заметка и сброс из клиентского контура -> 403",
+      _r3.status_code == 403 and _r4.status_code == 403,
+      f"note={_r3.status_code} reset={_r4.status_code}")
+
+with _app_module.conn() as _c:
+    _notes = _c.execute(
+        "SELECT COUNT(*) FROM messages WHERE case_id='RC-6001' AND role='manager_note'"
+    ).fetchone()[0]
+    _ra = _c.execute("SELECT COUNT(*) FROM authorizations").fetchone()[0]
+check("15e. побочных записей нет (заметок 0, RA 0)",
+      _notes == 0 and _ra == 0, f"notes={_notes} ra={_ra}")
+del _os2.environ["RETURNS_DB_PATH"]
+
+# 16. Структура и смысл карточки на контролируемых ответах модели (фидбек п. 11).
+# 16a. kit_complete=False при остальных предоставленных фактах -> отказ, а не одобрение.
+sheet16 = apparel_sheet(kit_complete={"value": "неполный", "flag": False,
+                                      "source": "letter", "state": "provided"})
+for cat, price, rule in (("APPAREL", 3490, "C-1"), ("HOME_GOODS", 4290, "C-3"),
+                         ("KITCHEN_APPLIANCES", 12990, "C-5"), ("WEARABLE_ELECTRONICS", 7490, "C-6")):
+    r, cl, _ = clamp("RECOMMEND_APPROVE", cat, price, "NOT_SUITABLE", sheet16)
+    check(f"16a. {rule}: kit_complete=False -> Deny", r == "RECOMMEND_DENY" and cl[0]["rule"] == rule, r)
+
+# 16b. state=contradictory при предложенном одобрении -> MANUAL_REVIEW (P-6), не Info.
+sheet16b = apparel_sheet(item_state={"value": "и новая, и царапины", "flag": None,
+                                     "source": "letter", "state": "contradictory"})
+r, cl, ch = clamp("RECOMMEND_APPROVE", "APPAREL", 3490, "SIZE_FIT", sheet16b)
+check("16b. противоречивый факт -> MANUAL_REVIEW по P-6",
+      r == "MANUAL_REVIEW" and cl[0]["rule"] == "P-6"
+      and ch["missing_facts"] == [] and ch["contradictory_facts"] == ["item_state"], r)
+
+# 16c. Несуществующее правило отбрасывается санитизацией.
+raw16 = {
+    "reason_code": "SIZE_FIT", "flags": {},
+    "fact_sheet": apparel_sheet(),
+    "decision": {"route_proposed": "RECOMMEND_APPROVE", "route_reason": "",
+                 "rules_applied": [{"id": "X-999", "outcome": "нет такого правила"},
+                                   {"id": "P-2", "outcome": "факты полны"}],
+                 "stop_reason": None},
+    "questions_for_client": [], "outputs": {"draft_client": "текст", "notes_manager": "текст"},
+}
+card16 = agent.sanitize_model_card(raw16, guards.required_checklist("APPAREL"))
+ids16 = [x["id"] for x in card16["decision"]["rules_applied"]]
+check("16c. ссылка X-999 отброшена, известные правила сохранены",
+      "X-999" not in ids16 and "P-2" in ids16, str(ids16))
+
+# 16d. Мусорный ответ {"fact_sheet":[null]} не роняет запрос — fallback-карточка.
+try:
+    card16d = agent.sanitize_model_card({"fact_sheet": [None], "decision": {}},
+                                        guards.required_checklist("APPAREL"))
+    check("16d. fact_sheet=[null] санитизируется без исключения",
+          isinstance(card16d["fact_sheet"], list)
+          and all(f["state"] == "missing" for f in card16d["fact_sheet"]))
+except Exception as e:  # noqa: BLE001
+    check("16d. fact_sheet=[null] санитизируется без исключения", False, str(e))
+
 print(f"\nИтог: {PASS} пройдено, {FAIL} провалено")
 raise SystemExit(1 if FAIL else 0)
