@@ -237,6 +237,16 @@ with _app_module.conn() as _c:
     _ra = _c.execute("SELECT COUNT(*) FROM authorizations").fetchone()[0]
 check("15e. побочных записей нет (заметок 0, RA 0)",
       _notes == 0 and _ra == 0, f"notes={_notes} ra={_ra}")
+
+# Фидбек п. 12: отсутствие/неизвестное значение контура не даёт прав менеджера
+# в изменяющих операциях (кнопка «Сброс данных» из UI больше не обходит проверку).
+_r5 = _tc.post("/api/cases/RC-6001/analyze")  # без contour — как старый вызов из UI
+_r6 = _tc.post("/api/reset?contour=banana")   # неизвестное значение
+_r7 = _tc.post("/api/reset?contour=manager")  # явный менеджер — проходит проверку прав
+check("15f. без contour и с неизвестным contour -> 403, явный manager проходит",
+      _r5.status_code == 403 and _r6.status_code == 403 and _r7.status_code == 200,
+      f"no-contour={_r5.status_code} bogus={_r6.status_code} manager={_r7.status_code}")
+
 del _os2.environ["RETURNS_DB_PATH"]
 
 # 16. Структура и смысл карточки на контролируемых ответах модели (фидбек п. 11).

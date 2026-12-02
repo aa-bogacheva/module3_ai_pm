@@ -95,7 +95,7 @@ id каталога Yandex Cloud (виден в консоли рядом с н�
 | В журнале `[REDACTED]` | сработала защита от секретов | ожидаемо: секреты в журнал не пишутся |
 
 Автотеста серверных инвариантов: `./.venv/bin/python test_guards.py` — ожидается
-`36 пройдено, 0 провалено`.
+`37 пройдено, 0 провалено`.
 
 ## 6. Структура файлов
 
@@ -114,7 +114,7 @@ module3_ai_pm/
 │   ├── llm.py              # клиент Yandex AI Studio
 │   ├── db.py               # SQLite: 8 таблиц
 │   ├── journal.py          # журнал с редакцией секретов
-│   ├── test_guards.py      # 36 проверок инвариантов
+│   ├── test_guards.py      # 37 проверок инвариантов
 │   ├── requirements.txt
 │   ├── templates/index.html# единственная HTML-страница
 │   └── data/runtime/…      # база SQLite (gitignored)

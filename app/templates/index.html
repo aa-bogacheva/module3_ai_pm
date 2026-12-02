@@ -137,7 +137,11 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g,
   m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 
 async function api(path, opts) {
-  const r = await fetch(path, opts);
+  // Контур передаётся в каждом запросе — согласованный учебный механизм
+  // между страницей и сервером (изменяющие операции требуют явный contour).
+  const url = new URL(path, location.origin);
+  url.searchParams.set("contour", contour);
+  const r = await fetch(url.pathname + url.search, opts);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.status);
   return j;
@@ -376,10 +380,17 @@ async function saveNote() {
   } catch (e) { alert("Не удалось сохранить заметку: " + e.message); }
 }
 
+function applyContour(c) {
+  contour = c;
+  document.getElementById("contourSeg").querySelectorAll("button")
+    .forEach(x => x.classList.toggle("on", x.dataset.c === contour));
+  // Кнопка сброса — только менеджерскому контуру (серверная проверка остаётся).
+  document.getElementById("btnReset").style.display = contour === "manager" ? "" : "none";
+}
+
 document.getElementById("contourSeg").querySelectorAll("button").forEach(b => {
   b.onclick = () => {
-    contour = b.dataset.c;
-    document.getElementById("contourSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+    applyContour(b.dataset.c);
     loadQueue(); loadJournal(); loadDetail();
   };
 });
@@ -398,9 +409,7 @@ const fmtRub = v => (v ?? 0).toLocaleString("ru-RU") + NBSP + "₽";
   const params = new URLSearchParams(location.search);
   const pc = params.get("contour");
   if (pc === "client" || pc === "manager") {
-    contour = pc;
-    document.getElementById("contourSeg").querySelectorAll("button")
-      .forEach(x => x.classList.toggle("on", x.dataset.c === contour));
+    applyContour(pc);
   }
   currentCase = params.get("case") || null;
   await loadQueue(); await loadJournal();
